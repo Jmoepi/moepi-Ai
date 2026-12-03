@@ -9,7 +9,7 @@ export async function getAiChatResponse(
 ): Promise<string> {
   try {
     const result = await aiChatAssistant({
-      query,
+      query: query.slice(0, 1000),
       portfolioDescription,
       projectDescriptions,
     });

@@ -50,7 +50,25 @@ const aiChatAssistantFlow = ai.defineFlow(
     outputSchema: AIChatAssistantOutputSchema,
   },
   async input => {
-    const {output} = await prompt(input);
-    return output!;
+    try {
+      const {output} = await prompt(input);
+      return output!;
+    } catch (err: unknown) {
+      const errStr = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      console.error('[aiChatAssistant] primary provider error:', errStr);
+      // If OpenAI key is available, try fallback via HTTP.
+      if (process.env.OPENAI_API_KEY) {
+        try {
+          const { openaiFallback } = await import('../openai-fallback');
+          const promptText = `You are Achuzi, a helpful assistant.\n\nPortfolio:\n${input.portfolioDescription ?? ''}\n\nProjects:\n${input.projectDescriptions ?? ''}\n\nUser question:\n${input.query}`;
+          const out = await openaiFallback(promptText);
+          return { response: out };
+        } catch (fbErr) {
+          console.error('[aiChatAssistant] OpenAI fallback failed:', fbErr);
+        }
+      }
+
+      return { response: 'AI service currently unavailable. Please try again later.' };
+    }
   }
 );

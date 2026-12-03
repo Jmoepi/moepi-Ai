@@ -1,15 +1,11 @@
 'use client';
 
-import { useState, useRef, useEffect, useTransition } from 'react';
-import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/textarea';
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger, SheetFooter } from '@/components/ui/sheet';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
-import { Send, MessageSquare, Bot, User, Loader2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
+import { Cursor, Prompt } from '@/components/terminal';
+import { Terminal } from 'lucide-react';
 import type { ChatMessage } from '@/lib/types';
 import { getAiChatResponse } from '@/app/actions';
-import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
 interface ChatAssistantProps {
@@ -17,128 +13,205 @@ interface ChatAssistantProps {
   projectDescriptions: string;
 }
 
+type Entry = ChatMessage & { error?: boolean };
+
+const GREETING =
+  'hello!! It\u2019s your digital buddy, Achuzi. Got questions about my portfolio or projects? Ask, don\u2019t be shy \uD83E\uDD17';
+
+const HELP = [
+  'Ask me anything about the projects on this page.',
+  '',
+  '  help     show this message',
+  '  clear    clear the screen',
+  '  exit     close the terminal',
+  '',
+  'Tip: press ArrowUp to recall a previous question.',
+].join('\n');
+
+// The server action returns these strings instead of throwing.
+const isErrorResponse = (text: string) =>
+  text.startsWith('Sorry') || text.startsWith('AI service currently unavailable');
+
 export default function ChatAssistant({ portfolioDescription, projectDescriptions }: ChatAssistantProps) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [entries, setEntries] = useState<Entry[]>([]);
   const [input, setInput] = useState('');
   const [isOpen, setIsOpen] = useState(false);
-  const [isPending, startTransition] = useTransition();
-  const { toast } = useToast();
-  const scrollAreaRef = useRef<HTMLDivElement>(null);
+  const [isPending, setIsPending] = useState(false);
+  const [history, setHistory] = useState<string[]>([]);
+  const [historyPos, setHistoryPos] = useState<number | null>(null);
+
+  const inputRef = useRef<HTMLInputElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (scrollAreaRef.current) {
-      scrollAreaRef.current.scrollTop = scrollAreaRef.current.scrollHeight;
-    }
-  }, [messages]);
-  
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!input.trim() || isPending) return;
+    bottomRef.current?.scrollIntoView({ block: 'end' });
+  }, [entries, isPending, isOpen]);
 
-    const userMessage: ChatMessage = { role: 'user', content: input };
-    setMessages((prev) => [...prev, userMessage]);
+  const focusInput = useCallback(() => inputRef.current?.focus(), []);
+
+  const submit = useCallback(async () => {
+    const command = input.trim();
+    if (!command || isPending) return;
+
     setInput('');
+    setHistory((h) => [...h, command]);
+    setHistoryPos(null);
 
-    startTransition(async () => {
-      const response = await getAiChatResponse(input, portfolioDescription, projectDescriptions);
-      if (response.startsWith("Sorry")) {
-         toast({
-          variant: "destructive",
-          title: "Achuzi is taking a break",
-          description: response,
-        })
+    // Built-in commands run locally.
+    const lower = command.toLowerCase();
+    if (lower === 'clear') {
+      setEntries([]);
+      return;
+    }
+    if (lower === 'exit') {
+      setIsOpen(false);
+      return;
+    }
+    if (lower === 'help') {
+      setEntries((prev) => [...prev, { role: 'user', content: command }, { role: 'assistant', content: HELP }]);
+      return;
+    }
+
+    setEntries((prev) => [...prev, { role: 'user', content: command }]);
+    setIsPending(true);
+    try {
+      const response = await getAiChatResponse(command, portfolioDescription, projectDescriptions);
+      setEntries((prev) => [...prev, { role: 'assistant', content: response, error: isErrorResponse(response) }]);
+    } catch {
+      setEntries((prev) => [
+        ...prev,
+        { role: 'assistant', content: 'connection lost. Please try again.', error: true },
+      ]);
+    } finally {
+      setIsPending(false);
+      focusInput();
+    }
+  }, [input, isPending, portfolioDescription, projectDescriptions, focusInput]);
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void submit();
+    } else if (e.key === 'ArrowUp' && history.length > 0) {
+      e.preventDefault();
+      const pos = historyPos === null ? history.length - 1 : Math.max(0, historyPos - 1);
+      setHistoryPos(pos);
+      setInput(history[pos]);
+    } else if (e.key === 'ArrowDown' && historyPos !== null) {
+      e.preventDefault();
+      const pos = historyPos + 1;
+      if (pos >= history.length) {
+        setHistoryPos(null);
+        setInput('');
+      } else {
+        setHistoryPos(pos);
+        setInput(history[pos]);
       }
-      const assistantMessage: ChatMessage = { role: 'assistant', content: response };
-      setMessages((prev) => [...prev, assistantMessage]);
-    });
+    } else if (e.key === 'l' && e.ctrlKey) {
+      e.preventDefault();
+      setEntries([]);
+    }
   };
 
   return (
     <Sheet open={isOpen} onOpenChange={setIsOpen}>
       <SheetTrigger asChild>
-        <Button
-          className="fixed bottom-6 right-6 z-50 h-16 w-16 rounded-full shadow-lg shadow-primary/30"
+        <button
+          type="button"
+          className="group fixed bottom-6 right-6 z-50 flex h-14 items-center gap-2 border border-primary bg-background px-4 text-primary shadow-[0_0_20px_-4px_hsl(var(--primary)/0.6)] transition-colors hover:bg-primary hover:text-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           aria-label="Open chat assistant"
         >
-          <Bot className="h-8 w-8" />
-        </Button>
+          <Terminal className="h-5 w-5" />
+          <span className="hidden text-sm font-bold sm:inline">./chat_with_achuzi.sh</span>
+        </button>
       </SheetTrigger>
-      <SheetContent className="flex w-full flex-col sm:max-w-lg p-0 border-primary/50">
-        <SheetHeader>
-          <SheetTitle className="font-headline text-2xl text-glow">chat_with_achuzi.sh</SheetTitle>
-        </SheetHeader>
-        <ScrollArea className="flex-1" ref={scrollAreaRef}>
-          <div className="space-y-6 p-4">
-            <div className="flex items-start gap-3">
-              <Avatar className="h-8 w-8 border border-accent">
-                <AvatarFallback>AI</AvatarFallback>
-                <Bot className="p-1 text-accent"/>
-              </Avatar>
-              <div className="rounded-none border border-secondary bg-secondary p-3 text-sm">
-                <p>awe!!, It’s your digital laaitie, Achuzi, if you have questions about my portfolio or projects? ask, don’t be shy, neh🤗?</p>
-              </div>
+
+      <SheetContent
+        className="flex w-full flex-col gap-0 border-l border-primary/50 bg-background p-0 sm:max-w-xl"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          focusInput();
+        }}
+      >
+        <SheetHeader className="space-y-0 border-b border-border bg-secondary px-3 py-2 pr-12">
+          <div className="flex items-center gap-3">
+            <div className="flex gap-1.5" aria-hidden="true">
+              <span className="h-3 w-3 rounded-full bg-[#ff5f56]" />
+              <span className="h-3 w-3 rounded-full bg-[#ffbd2e]" />
+              <span className="h-3 w-3 rounded-full bg-[#27c93f]" />
             </div>
-            {messages.map((message, index) => (
-              <div
-                key={index}
-                className={cn('flex items-start gap-3', message.role === 'user' ? 'justify-end' : 'justify-start')}
-              >
-                {message.role === 'assistant' && (
-                   <Avatar className="h-8 w-8 border border-accent">
-                    <AvatarFallback>AI</AvatarFallback>
-                    <Bot className="p-1 text-accent"/>
-                  </Avatar>
-                )}
-                <div
+            <SheetTitle className="truncate text-xs font-normal text-muted-foreground">
+              achuzi@portfolio: ~/chat
+            </SheetTitle>
+          </div>
+          <SheetDescription className="sr-only">Chat with Achuzi about the portfolio and its projects.</SheetDescription>
+        </SheetHeader>
+
+        {/* Clicking anywhere in the terminal focuses the prompt, like a real one. */}
+        <div
+          className="flex-1 cursor-text overflow-y-auto p-4 text-sm leading-relaxed"
+          onClick={() => {
+            if (!window.getSelection()?.toString()) focusInput();
+          }}
+        >
+          <div className="space-y-3">
+            <div>
+              <Prompt user="achuzi" host="portfolio" path="~/chat" /> ./greet.sh
+            </div>
+            <p className="whitespace-pre-wrap break-words text-foreground/90">{GREETING}</p>
+            <p className="text-muted-foreground">Type a question and press Enter. Type &quot;help&quot; for commands.</p>
+
+            {entries.map((entry, index) =>
+              entry.role === 'user' ? (
+                <div key={index} className="break-words">
+                  <Prompt /> <span>{entry.content}</span>
+                </div>
+              ) : (
+                <p
+                  key={index}
                   className={cn(
-                    'max-w-[80%] rounded-none border p-3 text-sm',
-                    message.role === 'user' ? 'border-primary bg-primary text-primary-foreground' : 'border-secondary bg-secondary'
+                    'whitespace-pre-wrap break-words border-l-2 pl-3',
+                    entry.error ? 'border-destructive text-destructive' : 'border-accent text-foreground/90'
                   )}
                 >
-                  <p>{message.content}</p>
-                </div>
-                {message.role === 'user' && (
-                   <Avatar className="h-8 w-8 border border-primary">
-                    <AvatarFallback>U</AvatarFallback>
-                    <User className="p-1 text-primary"/>
-                  </Avatar>
-                )}
-              </div>
-            ))}
+                  {entry.content}
+                </p>
+              )
+            )}
+
             {isPending && (
-              <div className="flex items-start gap-3">
-                 <Avatar className="h-8 w-8 border border-accent">
-                    <AvatarFallback>AI</AvatarFallback>
-                    <Bot className="p-1 text-accent"/>
-                  </Avatar>
-                <div className="rounded-none border border-secondary bg-secondary p-3 text-sm">
-                  <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-                </div>
-              </div>
+              <p className="border-l-2 border-accent pl-3 text-muted-foreground" role="status">
+                achuzi is thinking
+                <Cursor />
+              </p>
             )}
           </div>
-        </ScrollArea>
-        <SheetFooter className="p-4">
-          <form onSubmit={handleSubmit} className="flex w-full items-center gap-2">
-            <Textarea
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="user@host:~$ ask about a project..."
-              className="flex-1 resize-none rounded-none"
-              rows={1}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSubmit(e as unknown as React.FormEvent<HTMLFormElement>);
-                }
-              }}
-            />
-            <Button type="submit" size="icon" disabled={isPending} className="rounded-none">
-              <Send className="h-5 w-5" />
-              <span className="sr-only">Send message</span>
-            </Button>
-          </form>
-        </SheetFooter>
+          <div ref={bottomRef} />
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+          className="flex items-center gap-2 border-t border-border bg-card/90 px-4 py-3 text-sm"
+        >
+          <Prompt />
+          <input
+            ref={inputRef}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={onKeyDown}
+            disabled={isPending}
+            placeholder={isPending ? '' : 'ask about a project...'}
+            aria-label="Message to Achuzi"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            maxLength={1000}
+            className="min-w-0 flex-1 bg-transparent text-foreground caret-primary outline-none placeholder:text-muted-foreground/60 disabled:opacity-50"
+          />
+        </form>
       </SheetContent>
     </Sheet>
   );

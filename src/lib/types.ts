@@ -6,6 +6,10 @@ export interface GitHubRepo {
   html_url: string;
   homepage: string | null;
   topics: string[];
+  language?: string | null;
+  stargazers_count?: number;
+  forks_count?: number;
+  pushed_at?: string | null;
 }
 
 export interface Project extends GitHubRepo {
